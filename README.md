@@ -1,10 +1,10 @@
 # 🚀 Strata on Kaggle — by DevZoneX
 
-[![Tests](https://github.com/iAmAjayTeli/devzonex-strata-kaggle/actions/workflows/tests.yml/badge.svg)](https://github.com/iAmAjayTeli/devzonex-strata-kaggle/actions/workflows/tests.yml)
+[![Tests](https://github.com/jsj3579/strata-kaggle/actions/workflows/tests.yml/badge.svg)](https://github.com/jsj3579/strata-kaggle/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 ![Platform](https://img.shields.io/badge/platform-Kaggle%20GPU-20BEFF)
 ![Status](https://img.shields.io/badge/status-experimental-orange)
-[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/iAmAjayTeli/devzonex-strata-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
+[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/jsj3579/strata-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
 
 **Run a Strata-supported model on a Kaggle GPU, cache the model and Strata runtime in your own private Kaggle Datasets, and connect OpenCode Desktop through a temporary authenticated HTTPS tunnel.**
 
@@ -64,12 +64,12 @@ The benefit is **persistence and reuse**: future sessions can restore from your 
 
 ## 🧭 Quick links
 
-[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/iAmAjayTeli/devzonex-strata-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
+[![Open in Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/jsj3579/strata-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb)
 
 If the badge does not open the notebook import flow, go to [Kaggle Notebooks](https://www.kaggle.com/notebooks/welcome), choose **Load from URL**, and paste:
 
 ```text
-https://github.com/iAmAjayTeli/devzonex-strata-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb
+https://github.com/jsj3579/strata-kaggle/blob/main/notebooks/Strata_Kaggle_Launcher.ipynb
 ```
 
 Opening the notebook imports its code; it does **not** grant access to anyone else's private datasets or secrets.
@@ -257,7 +257,7 @@ The notebook verifies the manifest and file sizes, then uses the `MODEL_RESTORE_
 
 **Why Add Input can still show a download progress bar:** Kaggle must make the selected dataset files available to the fresh runtime; this is a transfer from your Kaggle Dataset storage into that notebook session, not the same as downloading the model again from its original model host. No notebook option can eliminate this input-staging step.
 
-With `MODEL_RESTORE_MODE = "copy"` (the notebook default), the helper copies files into `/root/strata-local`, using extra restore time and disk space but potentially improving local-read performance. With `MODEL_RESTORE_MODE = "symlink"`, the helper creates links to the attached read-only `/kaggle/input` files and avoids the second full local copy, but reading from the mount may be slower. In either mode, wait for Kaggle's input staging and the restore cell to finish before launching Strata. The goal is to avoid downloading the model from its original host again—not to eliminate every transfer.
+In either mode, wait for Kaggle's input staging and the restore cell to finish before launching Strata. The caches exist to avoid re-downloading the model from its original host — not to eliminate every transfer.
 
 Runtime caches may not be compatible after a Strata, engine, OS, CUDA, or GPU change. Review the plan again and allow Strata to fetch a compatible component when needed.
 
@@ -280,6 +280,7 @@ Keep the Kaggle runtime and tunnel running while using OpenCode. Quick Tunnel UR
 - Never commit API tokens, local OpenCode keys, Kaggle credentials, model weights, runtime archives, or saved notebook outputs containing secrets.
 - Keep model/runtime datasets private and check their visibility in the Kaggle UI.
 - Verify API-key protection before using a public tunnel; stop the tunnel if the no-key request isn't rejected.
+- The notebook runs helper code cloned from this repository and installs Strata/cloudflared from their latest upstream releases without version pinning. Pin the helper with `REPO_REF` (a full commit SHA) and review the installed components if your threat model requires it.
 - Stop Strata and Cloudflare when you're finished. This is temporary experimental hosting, not production infrastructure.
 - Check the model terms before making a private cache copy.
 - The repository's MIT license applies only to the original project code/docs; third-party software and model files retain their own licenses.
@@ -293,18 +294,18 @@ Keep the Kaggle runtime and tunnel running while using OpenCode. Quick Tunnel UR
 | Dataset missing | Attach it through Add Input and verify username/slug. |
 | Kaggle API 403 | Check token/account/ownership and whether dataset processing has completed; don't immediately repeat a 1+ GB upload. |
 | Model unsupported | Choose a family/variant supported by the installed Strata release; review the launch plan. |
-| Launch cell shows only the first status line | The launch helper used by an already-running cell may buffer output until Strata exits. The latest helper streams logs and progress live; the notebook's helper-load cell now pulls the latest repository version and reloads the module. Rerun that cell before starting a new launch. 
-| Cache upload shows only “Preparing … files” | The currently running notebook may still have the older helper imported, which buffers Kaggle CLI output. Don't interrupt an active upload. The latest helper streams Kaggle upload progress and emits a 30-second heartbeat if the CLI is silent; rerun the helper-load cell before another cache upload. |
+| Launch cell shows only the first status line | The running cell may be using an older helper that buffers output until Strata exits. Let the attempt finish, rerun the **helper-load** cell to reload the helper from this repository, then start a new launch. |
+| Cache upload shows only “Preparing … files” | The running cell may be using an older helper that buffers Kaggle CLI output. Don't interrupt an active upload; rerun the **helper-load** cell before the next upload attempt and check the Kaggle dataset page for the version that did transfer. |
 | Model download slow | Check local disk space, network, model size, and remaining session time. |
 | Cache upload skipped | Check the explicit model-license confirmation and upload logs. |
-| Runtime cache fails with `Text file busy` | A Strata Python executable is still in use while restoring. Rerun the helper-loading cell to get the latest version; it reuses a matching installed runtime or stops Strata and extracts to staging before replacing files. Then rerun the restore cell. |
+| Runtime cache fails with `Text file busy` | A Strata Python executable is still in use while restoring. Rerun the helper-loading cell, then rerun the restore cell; the helper reuses a matching installed runtime when possible and otherwise stops Strata and extracts to staging before replacing files. |
 | Tunnel unavailable | Confirm local health, `cloudflared` is running, and the URL is current. |
 | OpenCode 401 | Check the local key file and provider config without printing the key. |
 | OpenCode hangs | Test authenticated `/v1/models` and `/v1/chat/completions`, inspect logs, and check model context limits. |
 
 ## 🧪 Development and tests
 
-Run the helper tests locally:
+Run the helper tests locally (Python 3.11.4 or newer — the runtime extractor relies on tarfile extraction filters):
 
 ```bash
 python -m pip install --upgrade pytest
