@@ -11,3 +11,4 @@
 Keep the key out of GitHub and chat. The Quick Tunnel URL is temporary and changes after tunnel restart.
 
 8. The generated model configuration includes `reasoningEffort: "none"` for the configured model entry.
+9. The snippet derives `limit.context`/`limit.output` and the text/image input capability from the notebook's `CONTEXT` and `VISION` settings.

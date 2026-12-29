@@ -12,7 +12,7 @@ Attach your private runtime dataset through **Add Input** and verify that it con
 - `strata-runtime-cache.bin.sha256`
 - `runtime-manifest.json`
 
-The notebook verifies the checksum before extracting the archive. The runtime archive filename ends in `.bin` intentionally so Kaggle doesn't automatically unpack the tar archive during dataset creation.
+The notebook verifies the checksum before extracting the archive; a missing or mismatched checksum file refuses extraction. The runtime archive filename ends in `.bin` intentionally so Kaggle doesn't automatically unpack the tar archive during dataset creation.
 
 The current helper safely rewrites absolute symlinks recorded inside the Strata runtime archive (such as `terminal/current`) into relative links during extraction. It still rejects links that point outside the Strata runtime root or cross between `terminal/`, `components/`, and `tools/`. If an existing notebook still raises `Unsafe absolute link in runtime archive`, rerun **Load helper scripts and Kaggle credentials** so it reloads the latest helper from GitHub.
 

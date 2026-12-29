@@ -1,9 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "devzonex-strata-kaggle"
 version = "0.1.0"
 description = "Guided Kaggle GPU setup and private cache workflow for Strata-supported models"
-requires-python = ">=3.10"
+# 3.11.4 is where tarfile's PEP 706 extraction filters were backported; the
+# runtime-cache extractor requires them.
+requires-python = ">=3.11.4"
 dependencies = ["requests>=2.31.0", "kaggle>=2.2.5"]
+
+[tool.setuptools]
+packages = ["scripts"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
