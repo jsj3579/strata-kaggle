@@ -54,6 +54,24 @@ def run_command(command: list[str], *, check: bool = True, timeout: int | None =
     return result
 
 
+def _version_output(command: list[str], timeout: int = 60) -> str:
+    """Return the first non-empty output line of a --version style command, or "" on any failure.
+
+    Every caller that stores or compares a tool version must use this helper so
+    the stored and compared strings are always parsed the same way.
+    """
+    try:
+        probe = subprocess.run(command, text=True, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, timeout=timeout, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    for line in (probe.stdout or "").splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return ""
+
+
 def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str, str]:
     if not username or username.lower().startswith("your-"):
         raise ValueError("Set KAGGLE_USERNAME in the notebook configuration cell.")
@@ -72,8 +90,19 @@ def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str
     config = home / ".kaggle"
     config.mkdir(parents=True, exist_ok=True)
     token_path = config / "access_token"
-    token_path.write_text(token + "\n", encoding="utf-8")
-    token_path.chmod(0o600)
+    os.chmod(config, 0o700)
+    # Create the file with owner-only permissions from the start; no write-then-chmod window.
+    descriptor = os.open(token_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+    except BaseException:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+        raise
     env = os.environ.copy()
     env.update({
         "HOME": str(home),
@@ -124,7 +153,10 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
                   heartbeat_interval: float | None = None,
                   heartbeat_label: str = "Command",
                   progress_paths: list[Path] | None = None) -> subprocess.CompletedProcess[str]:
-    """Run a command while streaming output and reporting real directory-size heartbeats."""
+    """Run a command while streaming output and reporting real directory-size heartbeats.
+
+    Returns once the child exits and closes its output; timeout bounds the total wait.
+    """
     child_env = os.environ.copy()
     if env:
         child_env.update(env)
@@ -166,8 +198,9 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
-    deadline = time.monotonic() + timeout if timeout is not None else None
-    last_heartbeat = time.monotonic()
+    started_at = time.monotonic()
+    deadline = started_at + timeout if timeout is not None else None
+    last_heartbeat = started_at
     previous_snapshots: dict[str, tuple[int, int]] = {}
     reached_eof = False
     try:
@@ -181,7 +214,8 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
                     process.wait()
                 raise TimeoutError(
                     f"Command timed out after {timeout}s: {' '.join(command)}. "
-                    f"Recent output: {redact(''.join(captured)[-3000:])}"
+                    # Redact before slicing so a key split across the boundary still gets masked.
+                    f"Recent output: {redact(''.join(captured))[-3000:]}"
                 )
             try:
                 item = output_queue.get(timeout=0.5)
@@ -201,7 +235,7 @@ def run_streaming(command: list[str], *, check: bool = True, timeout: int | None
                                 change = f", +{delta / (1024**2):.1f} MiB since last check"
                         details.append(f"{path}: {count} files, {size / (1024**3):.2f} GiB{change}")
                         previous_snapshots[label] = current
-                    print(f"[DevZoneX Strata] {heartbeat_label} still running ({int(now - (deadline - timeout)) if deadline and timeout else int(now - last_heartbeat)}s elapsed)."
+                    print(f"[DevZoneX Strata] {heartbeat_label} still running ({int(now - started_at)}s elapsed)."
                           + (("\n  " + "\n  ".join(details)) if details else ""), flush=True)
                     last_heartbeat = now
                 continue
@@ -279,6 +313,10 @@ def safe_extract_runtime(archive: Path, destination: Path) -> None:
     Rewrite those to archive-relative links, but only when the target remains
     inside STRATA_ROOT and within the same allowed top-level runtime tree.
     """
+    if not hasattr(tarfile, "data_filter"):
+        raise RuntimeError(
+            "Python 3.11.4+ (tarfile extraction filters) is required for a safe runtime extraction."
+        )
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
     runtime_root = Path(STRATA_ROOT).absolute()
@@ -367,10 +405,14 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
         log("Runtime archive missing; skipping runtime restore.")
         return False
     checksum = ds / "strata-runtime-cache.bin.sha256"
-    if checksum.is_file():
-        expected = checksum.read_text(encoding="utf-8").strip().split()[0]
-        if _sha256(archive) != expected:
-            raise RuntimeError("Runtime cache checksum mismatch; refusing extraction.")
+    if not checksum.is_file():
+        raise RuntimeError(
+            "Runtime cache checksum file (strata-runtime-cache.bin.sha256) is missing; "
+            "refusing to extract an unverified archive."
+        )
+    expected = checksum.read_text(encoding="utf-8").strip().split()[0]
+    if _sha256(archive) != expected:
+        raise RuntimeError("Runtime cache checksum mismatch; refusing extraction.")
 
     manifest = ds / "runtime-manifest.json"
     meta: dict[str, Any] = {}
@@ -389,9 +431,7 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
     os.environ["PATH"] = "/root/.local/bin:" + os.environ.get("PATH", "")
     existing_version = None
     if shutil.which("strata"):
-        probe = subprocess.run(["strata", "--version"], text=True, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, timeout=60, check=False)
-        existing_version = (probe.stdout or "").strip().splitlines()[0] if probe.stdout else None
+        existing_version = _version_output(["strata", "--version"])
     cached_version = str(meta.get("strata_version", "")).strip()
     engine_dirs = [str(x) for x in meta.get("engine_dirs", [])]
     engine_cache_ok = bool(engine_dirs) and all(
@@ -413,7 +453,7 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
         time.sleep(1)
 
     log("Verifying and extracting Strata runtime cache into a staging directory…")
-    staging_root = Path("/root/.local/share/strata-restore-staging")
+    staging_root = STRATA_ROOT.parent / "strata-restore-staging"
     if staging_root.exists():
         shutil.rmtree(staging_root)
     staging_root.mkdir(parents=True, exist_ok=True)
@@ -443,8 +483,7 @@ def restore_runtime_cache(owner: str, slug: str) -> bool:
         tools_root.mkdir(parents=True, exist_ok=True)
         for tool in staged_tools.iterdir():
             target = tools_root / tool.name
-            if target.exists() or target.is_symlink():
-                target.unlink()
+            _remove_existing_path(target)
             os.replace(tool, target)
     shutil.rmtree(staging_root, ignore_errors=True)
 
@@ -567,7 +606,12 @@ def restore_model_cache(owner: str, slug: str, data_dir: Path, workers: int = 8,
         rel = PurePosixPath(item["relative_path"])
         if rel.is_absolute() or ".." in rel.parts:
             raise RuntimeError("Unsafe path in model manifest: " + str(rel))
-        src = ds / item["dataset_name"]
+        # dataset_name must be a single in-dataset filename; the uploader flattens paths,
+        # so anything containing separators or traversal escapes a malformed/foreign manifest.
+        flat_name = str(item["dataset_name"])
+        if not flat_name or PurePosixPath(flat_name).name != flat_name:
+            raise RuntimeError("Unsafe dataset_name in model manifest: " + flat_name)
+        src = ds / flat_name
         dst = data_dir.joinpath(*rel.parts)
         size = int(item["size"])
         if not src.is_file() or src.stat().st_size != size:
@@ -774,6 +818,11 @@ def _read_key() -> str:
     return match.group(0)
 
 
+def health_ready(health: dict[str, Any]) -> bool:
+    """The single readiness standard: model loaded and API-key protection enabled."""
+    return health.get("loaded") is True and bool(health.get("api_key"))
+
+
 def wait_health(timeout_seconds: int = 900) -> dict[str, Any]:
     import requests
     deadline, last = time.time() + timeout_seconds, "no response"
@@ -782,11 +831,11 @@ def wait_health(timeout_seconds: int = 900) -> dict[str, Any]:
             response = requests.get("http://127.0.0.1:8080/health", timeout=5)
             if response.ok:
                 body = response.json()
-                if body.get("loaded") is True:
-                    if not body.get("api_key"):
-                        raise RuntimeError("Strata has no API-key protection; refusing a public tunnel.")
+                if health_ready(body):
                     log("Strata health is OK; model=" + str(body.get("model")))
                     return body
+                if body.get("loaded") is True:
+                    raise RuntimeError("Strata has no API-key protection; refusing a public tunnel.")
                 last = "model not loaded yet"
             else:
                 last = "HTTP " + str(response.status_code)
@@ -869,7 +918,7 @@ def verify_public_endpoint(public_url: str, expected_model: str | None = None) -
     answer = choices[0].get("message", {}).get("content", "") if choices else ""
     if isinstance(answer, list):
         answer = "".join(part.get("text", "") for part in answer if isinstance(part, dict))
-    print("Authenticated test response: " + str(answer))
+    print("Authenticated test response: " + redact(str(answer)))
     print("OpenCode base URL: " + base + "/v1")
     print("API key was not printed. Retrieve it privately using: strata launch --show-key")
     return {"model_id": model_id, "url": base, "unauthenticated_status": unauth.status_code,
@@ -1005,16 +1054,11 @@ def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: b
         log("Runtime upload skipped: terminal/components directory missing.")
         return False
     attached = find_attached_dataset(username, slug, "strata-runtime-cache.bin")
-    version = subprocess.run(["strata", "--version"], text=True, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, timeout=60, check=False).stdout.strip()
+    version = _version_output(["strata", "--version"])
     hw = hardware_summary()
     engine_dirs = sorted(p.name for p in (STRATA_ROOT / "components" / "engine").glob("*") if p.is_dir())
     cloudflared_cmd = shutil.which("cloudflared")
-    cloudflared_version = None
-    if cloudflared_cmd:
-        v = subprocess.run([cloudflared_cmd, "--version"], text=True, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, timeout=60, check=False)
-        cloudflared_version = (v.stdout or "").strip()
+    cloudflared_version = _version_output([cloudflared_cmd, "--version"]) if cloudflared_cmd else None
     if attached and not force:
         try:
             old = json.loads((attached / "runtime-manifest.json").read_text(encoding="utf-8"))
@@ -1047,8 +1091,21 @@ def upload_runtime_cache(username: str, slug: str, env: dict[str, str], force: b
     return True
 
 
+def context_window_to_tokens(context: str, default_tokens: int = 32768) -> int:
+    """Convert a Strata context label such as '32k' into a token count for client config."""
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kKmM]?)\s*", str(context))
+    if not match:
+        log("Could not parse context " + str(context) + "; using the default limit of "
+            + str(default_tokens) + ".")
+        return default_tokens
+    multiplier = {"": 1, "k": 1024, "m": 1024 ** 2}[match.group(2).lower()]
+    return max(1024, int(float(match.group(1)) * multiplier))
+
+
 def opencode_config_snippet(public_url: str, model_id: str,
-                            provider_package: str = "@opencode/ai/providers/openai-compatible") -> str:
+                            provider_package: str = "@opencode/ai/providers/openai-compatible",
+                            context_limit: int = 32768, output_limit: int = 8192,
+                            vision: bool = False) -> str:
     provider = {
         "name": "Strata Kaggle", "package": provider_package,
         "settings": {"baseURL": public_url.rstrip("/") + "/v1",
@@ -1057,7 +1114,9 @@ def opencode_config_snippet(public_url: str, model_id: str,
                      "chunkTimeout": 300000},
         "models": {model_id: {"name": model_id, "modelID": model_id,
                               "reasoningEffort": "none",
-                              "capabilities": {"tools": True, "input": ["text"], "output": ["text"]},
-                              "limit": {"context": 32768, "output": 8192}}},
+                              "capabilities": {"tools": True,
+                                               "input": ["text", "image"] if vision else ["text"],
+                                               "output": ["text"]},
+                              "limit": {"context": int(context_limit), "output": int(output_limit)}}},
     }
     return json.dumps({"strata": provider}, indent=2)
