@@ -2,6 +2,7 @@ import os
 import hashlib
 import json
 import platform
+import stat
 import subprocess
 import contextlib
 import io
@@ -22,6 +23,7 @@ from scripts.strata_kaggle import (
     context_window_to_tokens,
     find_attached_dataset,
     health_ready,
+    kaggle_env,
     opencode_config_snippet,
     redact,
     restore_model_cache,
@@ -542,6 +544,69 @@ class StrataKaggleTests(unittest.TestCase):
         entry = parsed["strata"]["models"]["model-x"]
         self.assertEqual(entry["limit"]["context"], 65536)
         self.assertEqual(entry["capabilities"]["input"], ["text", "image"])
+
+    def _fake_secrets_module(self, token="KGAT_" + "a" * 32):
+        module = types.ModuleType("kaggle_secrets")
+
+        class FakeSecretsClient:
+            def get_secret(self, label):
+                if label != "KAGGLE_API_TOKEN":
+                    raise AssertionError("unexpected secret label " + label)
+                return token
+
+        module.UserSecretsClient = FakeSecretsClient
+        return module
+
+    def test_kaggle_env_resolves_placeholder_username_from_token(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            token = "KGAT_" + "a" * 32
+            response = _FakeResponse(200, {"active": True, "username": "real-owner"})
+            output = io.StringIO()
+            with patch.dict(sys.modules, {"kaggle_secrets": self._fake_secrets_module(token)}), \
+                 patch("scripts.strata_kaggle.KAGGLE_HOME", root / "home"), \
+                 patch("scripts.strata_kaggle.WORKING", root / "work"), \
+                 patch("requests.post", return_value=response) as fake_post, \
+                 patch.dict(os.environ, {}, clear=False), \
+                 contextlib.redirect_stdout(output):
+                env = kaggle_env("your-kaggle-username")
+            self.assertEqual(env["KAGGLE_USERNAME"], "real-owner")
+            self.assertEqual(env["HOME"], str(root / "home"))
+            self.assertEqual(env["TMPDIR"], str(root / "work" / "tmp"))
+            self.assertEqual(env["KAGGLE_CONFIG_DIR"], str(root / "home" / ".kaggle"))
+            token_file = root / "home" / ".kaggle" / "access_token"
+            self.assertEqual(token_file.read_text(encoding="utf-8"), token + "\n")
+            self.assertEqual(stat.S_IMODE(token_file.stat().st_mode), 0o600)
+            self.assertEqual(fake_post.call_args.kwargs["json"], {"token": token})
+            self.assertEqual(fake_post.call_args.kwargs["headers"]["Authorization"], "Bearer " + token)
+            self.assertIn("Resolved Kaggle username", output.getvalue())
+            self.assertNotIn(token, output.getvalue())
+
+    def test_kaggle_env_explicit_username_skips_introspection(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            with patch.dict(sys.modules, {"kaggle_secrets": self._fake_secrets_module()}), \
+                 patch("scripts.strata_kaggle.KAGGLE_HOME", root / "home"), \
+                 patch("scripts.strata_kaggle.WORKING", root / "work"), \
+                 patch("requests.post", side_effect=AssertionError("must not introspect")), \
+                 patch.dict(os.environ, {}, clear=False), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                env = kaggle_env("alice")
+            self.assertEqual(env["KAGGLE_USERNAME"], "alice")
+
+    def test_kaggle_env_placeholder_raises_when_token_has_no_active_owner(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            inactive = _FakeResponse(200, {"active": False})
+            with patch.dict(sys.modules, {"kaggle_secrets": self._fake_secrets_module()}), \
+                 patch("scripts.strata_kaggle.KAGGLE_HOME", root / "home"), \
+                 patch("scripts.strata_kaggle.WORKING", root / "work"), \
+                 patch("requests.post", return_value=inactive), \
+                 patch.dict(os.environ, {}, clear=False), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(ValueError, "KAGGLE_USERNAME"):
+                    kaggle_env("your-kaggle-username")
+            self.assertFalse((root / "home" / ".kaggle" / "access_token").exists())
 
     def test_runtime_extractor_rewrites_internal_absolute_hardlink(self):
         with tempfile.TemporaryDirectory() as td:

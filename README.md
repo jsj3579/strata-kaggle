@@ -180,7 +180,7 @@ FORCE_UPDATE_MODEL_CACHE = False
 FORCE_UPDATE_RUNTIME_CACHE = False
 ```
 
-**Replace the placeholder Kaggle username.** Dataset names are derived from your configured username and model family/variant.
+**Replace the placeholder Kaggle username.** Dataset names are derived from your configured username and model family/variant. (When the notebook runs on Kaggle with the `KAGGLE_API_TOKEN` secret attached, leaving the placeholder is also supported: the helper resolves the username by asking Kaggle which account owns the token.)
 
 By default the notebook plans to use these separate datasets:
 

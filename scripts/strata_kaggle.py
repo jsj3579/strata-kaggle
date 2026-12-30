@@ -24,6 +24,8 @@ INPUT_ROOT = Path("/kaggle/input/datasets")
 STRATA_ROOT = Path("/root/.local/share/strata")
 STRATA_BIN = Path("/root/.local/bin/strata")
 CLOUDFLARED_BIN = Path("/root/.local/bin/cloudflared")
+KAGGLE_HOME = Path("/tmp/devzonex-kaggle-home")
+KAGGLE_INTROSPECT_URL = "https://api.kaggle.com/v1/security.OAuthService/IntrospectToken"
 
 
 def log(message: str) -> None:
@@ -72,9 +74,32 @@ def _version_output(command: list[str], timeout: int = 60) -> str:
     return ""
 
 
+def _needs_username_resolution(username: str | None) -> bool:
+    cleaned = (username or "").strip()
+    return not cleaned or cleaned.lower().startswith("your-")
+
+
+def _username_from_token(token: str) -> str | None:
+    """Resolve the Kaggle account that owns an API token via token introspection."""
+    import requests
+    try:
+        response = requests.post(
+            KAGGLE_INTROSPECT_URL,
+            headers={"Authorization": "Bearer " + token},
+            json={"token": token},
+            timeout=30,
+        )
+        if not response.ok:
+            return None
+        body = response.json()
+    except Exception:
+        return None
+    if isinstance(body, dict) and body.get("active") and body.get("username"):
+        return str(body["username"]).strip()
+    return None
+
+
 def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str, str]:
-    if not username or username.lower().startswith("your-"):
-        raise ValueError("Set KAGGLE_USERNAME in the notebook configuration cell.")
     try:
         from kaggle_secrets import UserSecretsClient
         token = UserSecretsClient().get_secret(secret_name).strip()
@@ -85,8 +110,18 @@ def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str
         ) from exc
     if not token:
         raise RuntimeError("Kaggle Secret " + secret_name + " is empty.")
+    # Automated runs may leave the placeholder in the config cell; ask Kaggle who owns the token.
+    if _needs_username_resolution(username):
+        resolved = _username_from_token(token)
+        if not resolved:
+            raise ValueError(
+                "Set KAGGLE_USERNAME in the notebook configuration cell "
+                "(automatic detection from the Kaggle API token also failed)."
+            )
+        username = resolved
+        log("Resolved Kaggle username from the Kaggle API token.")
     # Keep credentials outside the saved notebook workspace and never print the token.
-    home = Path("/tmp/devzonex-kaggle-home")
+    home = KAGGLE_HOME
     config = home / ".kaggle"
     config.mkdir(parents=True, exist_ok=True)
     token_path = config / "access_token"
@@ -106,7 +141,7 @@ def kaggle_env(username: str, secret_name: str = "KAGGLE_API_TOKEN") -> dict[str
     env = os.environ.copy()
     env.update({
         "HOME": str(home),
-        "TMPDIR": "/kaggle/working/tmp",
+        "TMPDIR": str(WORKING / "tmp"),
         "XDG_CACHE_HOME": str(home / ".cache"),
         "KAGGLE_CONFIG_DIR": str(config),
         "KAGGLE_USERNAME": username,
