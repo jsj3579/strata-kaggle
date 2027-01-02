@@ -305,6 +305,20 @@ Keep the Kaggle runtime and tunnel running while using OpenCode. Quick Tunnel UR
 
 ## 🧪 Development and tests
 
+There is an automated Kaggle smoke-test path as well:
+
+```bash
+export KAGGLE_API_TOKEN=...   # KGAT_ token, or use KAGGLE_USERNAME + KAGGLE_KEY
+python scripts/kaggle_push.py --slug strata-kaggle-smoke \\
+    --dataset-source your-username/strata-model-gyro-gyro-s \\
+    --dataset-source your-username/strata-runtime-cache \\
+    --timeout 3600
+```
+
+The script resolves the username from the token, stages a push directory from `notebooks/Strata_Kaggle_Launcher.ipynb`, runs `kaggle kernels push`, streams the live log, polls the session status, and downloads output on success. The same flow is available as a manual GitHub Actions workflow (`.github/workflows/kaggle-smoke.yml`).
+
+Before the first automated run, open the pushed kernel once in the Kaggle editor and attach the `KAGGLE_API_TOKEN` secret under **Add-ons → Secrets**; the Kaggle API cannot attach secrets. The smoke notebook skips the optional six-hour supervision cell by default (`RUN_SIX_HOUR_MONITOR = False`).
+
 Run the helper tests locally (Python 3.11.4 or newer — the runtime extractor relies on tarfile extraction filters):
 
 ```bash

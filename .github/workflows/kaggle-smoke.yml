@@ -1,0 +1,51 @@
+name: Kaggle smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      slug:
+        description: "Kaggle kernel slug"
+        required: false
+        default: "strata-kaggle-smoke"
+      accelerator:
+        description: "Kaggle accelerator id"
+        required: false
+        default: "NvidiaTeslaT4"
+      timeout:
+        description: "Max run time in seconds"
+        required: false
+        default: "3600"
+      dataset_source:
+        description: "Dataset to attach (repeatable, comma-separated, optional)"
+        required: false
+        default: ""
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Kaggle CLI
+        run: python -m pip install --upgrade kaggle
+      - name: Push and run kernel
+        env:
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+        run: |
+          args=(--slug "${{ inputs.slug }}" --accelerator "${{ inputs.accelerator }}" --timeout "${{ inputs.timeout }}")
+          if [ -n "${{ inputs.dataset_source }}" ]; then
+            IFS=',' read -ra sources <<< "${{ inputs.dataset_source }}"
+            for source in "${sources[@]}"; do
+              args+=(--dataset-source "$source")
+            done
+          fi
+          python scripts/kaggle_push.py "${args[@]}"
+      - name: Upload output artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaggle-output
+          path: kaggle-output/
+          if-no-files-found: ignore
