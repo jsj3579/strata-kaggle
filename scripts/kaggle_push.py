@@ -38,6 +38,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK = REPO_ROOT / "notebooks" / "Strata_Kaggle_Launcher.ipynb"
 METADATA_TEMPLATE = REPO_ROOT / "notebooks" / "kernel-metadata.json"
+CPU_SMOKE_DIR = REPO_ROOT / "kaggle-cpu-smoke"
 INTROSPECT_URL = "https://api.kaggle.com/v1/security.OAuthService/IntrospectToken"
 
 
@@ -102,17 +103,25 @@ def _resolve_credentials():
     )
 
 
-def _stage(username, slug, dataset_sources, staging):
+def _stage(username, slug, dataset_sources, staging, mode="notebook"):
     if staging.exists():
         shutil.rmtree(staging)
     staging.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(NOTEBOOK, staging / NOTEBOOK.name)
-    metadata = json.loads(METADATA_TEMPLATE.read_text(encoding="utf-8"))
+    if mode == "cpu-smoke":
+        metadata_template = CPU_SMOKE_DIR / "kernel-metadata.json"
+        code_file = "run_tests.py"
+        shutil.copy2(CPU_SMOKE_DIR / code_file, staging / code_file)
+    else:
+        metadata_template = METADATA_TEMPLATE
+        code_file = "Strata_Kaggle_Launcher.ipynb"
+        shutil.copy2(NOTEBOOK, staging / code_file)
+    metadata = json.loads(metadata_template.read_text(encoding="utf-8"))
     metadata["id"] = username + "/" + slug
     # Title must slugify to the id slug, otherwise Kaggle warns and the
     # returned kernel slug differs from the one we poll.
     metadata["title"] = slug.replace("-", " ").title()
     metadata["dataset_sources"] = list(dataset_sources)
+    metadata["code_file"] = code_file
     (staging / "kernel-metadata.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
     )
@@ -144,12 +153,16 @@ def _poll_status(kernel_ref, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--username", help="Kaggle username (auto-resolved from token if omitted)")
-    parser.add_argument("--slug", default="strata-kaggle-smoke", help="kernel slug")
+    parser.add_argument("--mode", choices=["notebook", "cpu-smoke"], default="notebook",
+                        help="what to push: full notebook or CPU-only helper unit tests")
+    parser.add_argument("--slug", default=None, help="kernel slug (default depends on --mode)")
     parser.add_argument("--accelerator", default="NvidiaTeslaT4", help="accelerator id")
     parser.add_argument("--timeout", type=int, default=3600, help="max run time in seconds")
     parser.add_argument("--dataset-source", action="append", default=[], help="dataset to attach (repeatable)")
     parser.add_argument("--staging", default="/tmp/strata-kaggle-push", help="staging directory")
     args = parser.parse_args()
+    if not args.slug:
+        args.slug = "strata-kaggle-cpu-smoke" if args.mode == "cpu-smoke" else "strata-kaggle-smoke"
 
     _ensure_cli()
     username, extra_env = _resolve_credentials()
@@ -159,7 +172,7 @@ def main():
     env.update(extra_env)
 
     staging = Path(args.staging)
-    _stage(username, args.slug, args.dataset_source, staging)
+    _stage(username, args.slug, args.dataset_source, staging, mode=args.mode)
     kernel_ref = _kernel_ref(username, args.slug)
     # (may be overridden from the push output URL above)
     print("Staged kernel at", staging, flush=True)
