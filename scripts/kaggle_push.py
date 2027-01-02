@@ -109,7 +109,9 @@ def _stage(username, slug, dataset_sources, staging):
     shutil.copy2(NOTEBOOK, staging / NOTEBOOK.name)
     metadata = json.loads(METADATA_TEMPLATE.read_text(encoding="utf-8"))
     metadata["id"] = username + "/" + slug
-    metadata["title"] = "Strata Kaggle Smoke " + slug
+    # Title must slugify to the id slug, otherwise Kaggle warns and the
+    # returned kernel slug differs from the one we poll.
+    metadata["title"] = slug.replace("-", " ").title()
     metadata["dataset_sources"] = list(dataset_sources)
     (staging / "kernel-metadata.json").write_text(
         json.dumps(metadata, indent=2) + "\n", encoding="utf-8"
@@ -159,6 +161,7 @@ def main():
     staging = Path(args.staging)
     _stage(username, args.slug, args.dataset_source, staging)
     kernel_ref = _kernel_ref(username, args.slug)
+    # (may be overridden from the push output URL above)
     print("Staged kernel at", staging, flush=True)
     print("Kernel ref:", kernel_ref, flush=True)
 
@@ -170,6 +173,14 @@ def main():
     print(push.stdout or "", end="" if (push.stdout or "").endswith("\n") else "\n", flush=True)
     if push.returncode != 0:
         raise SystemExit("kaggle kernels push failed (exit " + str(push.returncode) + ")")
+
+    # Kaggle derives the kernel slug from the title; use the slug from the
+    # returned URL so polling/logs match the real kernel.
+    import re as _re
+    match = _re.search(r"kaggle\.com/code/([^/\s]+)/(\S+)", push.stdout or "")
+    if match:
+        username = match.group(1)
+        kernel_ref = username + "/" + match.group(2).rstrip()
 
     # Stream logs in the background while polling status.
     log_proc = subprocess.Popen(
